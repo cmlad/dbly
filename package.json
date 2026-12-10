@@ -1,6 +1,6 @@
 {
   "name": "dbly",
-  "displayName": "dbly",
+  "displayName": "DBly",
   "description": "A small PostgreSQL and BigQuery query runner for SQL files.",
   "version": "0.0.1",
   "publisher": "chris",
@@ -19,19 +19,28 @@
     "commands": [
       {
         "command": "dbly.selectConnection",
-        "title": "dbly: Select Connection"
+        "title": "DBly: Select Connection"
       },
       {
         "command": "dbly.setPassword",
-        "title": "dbly: Set Connection Password"
+        "title": "DBly: Set Connection Password"
       },
       {
         "command": "dbly.reconnect",
-        "title": "dbly: Reconnect"
+        "title": "DBly: Reconnect"
       },
       {
         "command": "dbly.runStatement",
-        "title": "dbly: Run Current Statement"
+        "title": "DBly: Run Current Statement"
+      },
+      {
+        "command": "dbly.refreshTree",
+        "title": "Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "dbly.copyTableFullName",
+        "title": "Copy full name"
       }
     ],
     "keybindings": [
@@ -41,12 +50,54 @@
         "mac": "cmd+enter",
         "when": "editorTextFocus && editorLangId == sql"
       }
-    ]
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "dbly",
+          "title": "DBly",
+          "icon": "media/dbly-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "dbly": [
+        {
+          "id": "dbly.connections",
+          "name": "DBly"
+        }
+      ]
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "dbly.refreshTree",
+          "when": "false"
+        },
+        {
+          "command": "dbly.copyTableFullName",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "dbly.refreshTree",
+          "when": "view == dbly.connections",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "dbly.copyTableFullName",
+          "when": "view == dbly.connections && viewItem == dblyTable"
+        }
+      ]
+    }
   },
   "scripts": {
     "check": "tsc --noEmit",
     "build": "npm run check && node esbuild.mjs",
-    "test": "tsx --test src/statement.test.ts src/connectionComment.test.ts src/csv.test.ts src/bigqueryValues.test.ts src/postgresSessions.test.ts src/errorDetail.test.ts",
+    "test": "tsx --test src/statement.test.ts src/connectionComment.test.ts src/csv.test.ts src/markdown.test.ts src/tables.test.ts src/explorerTree.test.ts src/bigqueryValues.test.ts src/postgresSessions.test.ts src/errorDetail.test.ts",
     "vscode:prepublish": "npm run build"
   },
   "dependencies": {

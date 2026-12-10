@@ -305,16 +305,7 @@ export class PostgresSessionRegistry {
       this.assertReservation(documentUri, generation, reservation);
     }
 
-    const clientConfig: ClientConfig = {
-      host: config.host,
-      port: config.port,
-      user: config.user,
-      database: config.database,
-      ...(password === undefined ? {} : { password }),
-      ...(config.sslmode === "disable"
-        ? {}
-        : { ssl: { rejectUnauthorized: config.sslmode === "verify-full" } }),
-    };
+    const clientConfig = buildPostgresClientConfig(config, password);
     const client = this.createClient(clientConfig);
     const entry: PostgresSessionEntry = {
       documentUri,
@@ -517,6 +508,22 @@ export class PostgresSessionRegistry {
       }
     }
   }
+}
+
+export function buildPostgresClientConfig(
+  config: PostgresConnectionConfig,
+  password: string | undefined,
+): ClientConfig {
+  return {
+    host: config.host,
+    port: config.port,
+    user: config.user,
+    database: config.database,
+    ...(password === undefined ? {} : { password }),
+    ...(config.sslmode === "disable"
+      ? {}
+      : { ssl: { rejectUnauthorized: config.sslmode === "verify-full" } }),
+  };
 }
 
 function normalizePostgresResult(

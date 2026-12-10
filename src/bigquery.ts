@@ -135,4 +135,20 @@ export class BigQueryExecutor {
       rowCount: affectedRows ?? totalRows ?? String(normalizedRows.length),
     };
   }
+
+  public async listSchemas(): Promise<string[]> {
+    const [datasets] = await this.client.getDatasets();
+    return datasets
+      .map((dataset) => dataset.id)
+      .filter((id): id is string => typeof id === "string" && id.length > 0)
+      .sort((left, right) => left.localeCompare(right));
+  }
+
+  public async listTables(schema: string): Promise<string[]> {
+    const [tables] = await this.client.dataset(schema).getTables();
+    return tables
+      .map((table) => table.id)
+      .filter((id): id is string => typeof id === "string" && id.length > 0)
+      .sort((left, right) => left.localeCompare(right));
+  }
 }

@@ -11,10 +11,13 @@ import {
   hasConnectionComment,
   parseConnectionName,
 } from "./connectionComment";
+import { ConnectionsTreeProvider } from "./connectionsView";
 import { describeError } from "./errorDetail";
+import type { ExplorerDataLoader, ExplorerNode } from "./explorerTree";
 import { PostgresSessionRegistry } from "./postgresSessions";
 import { ResultsPanel } from "./resultsPanel";
 import { findStatementAtLine } from "./statement";
+import { listPostgresSchemas, listPostgresTables } from "./tables";
 
 let postgresSessions: PostgresSessionRegistry | undefined;
 let resultsPanel: ResultsPanel | undefined;
@@ -23,14 +26,24 @@ export function activate(context: vscode.ExtensionContext): void {
   postgresSessions = new PostgresSessionRegistry(
     (documentUri, connectionName, message) => {
       void vscode.window.showWarningMessage(
-        `dbly: PostgreSQL session "${connectionName}" for ${documentUri} was lost; any open transaction was lost. ${message}. Run again to reconnect.`,
+        `DBly: PostgreSQL session "${connectionName}" for ${documentUri} was lost; any open transaction was lost. ${message}. Run again to reconnect.`,
       );
     },
   );
   resultsPanel = new ResultsPanel();
+  const connectionsTree = new ConnectionsTreeProvider(
+    createExplorerDataLoader(context),
+    errorMessage,
+  );
+  const connectionsView = vscode.window.createTreeView("dbly.connections", {
+    treeDataProvider: connectionsTree,
+    showCollapseAll: true,
+  });
 
   context.subscriptions.push(
     resultsPanel,
+    connectionsTree,
+    connectionsView,
     vscode.commands.registerCommand(
       "dbly.selectConnection",
       protectCommand(() => selectConnectionForActiveEditor()),
@@ -46,6 +59,17 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       "dbly.runStatement",
       protectCommand(() => runCurrentStatement(context)),
+    ),
+    vscode.commands.registerCommand("dbly.refreshTree", () => {
+      connectionsTree.refresh();
+    }),
+    vscode.commands.registerCommand(
+      "dbly.copyTableFullName",
+      protectCommand(async (node?: ExplorerNode) => {
+        if (node?.kind === "table") {
+          await vscode.env.clipboard.writeText(node.fullName);
+        }
+      }),
     ),
     vscode.workspace.onDidCloseTextDocument((document) => {
       void postgresSessions?.closeDocument(document.uri.toString());
@@ -73,13 +97,13 @@ async function selectConnectionForActiveEditor(): Promise<void> {
   );
   if (names.length === 0) {
     await vscode.window.showWarningMessage(
-      "dbly: No connections are configured in ~/config/dbly.yaml.",
+      "DBly: No connections are configured in ~/config/dbly.yaml.",
     );
     return;
   }
 
   const name = await vscode.window.showQuickPick(names, {
-    placeHolder: "Select a dbly connection",
+    placeHolder: "Select a DBly connection",
   });
   if (name === undefined) {
     return;
@@ -100,7 +124,7 @@ async function selectConnectionForActiveEditor(): Promise<void> {
   });
   if (!applied) {
     await vscode.window.showErrorMessage(
-      "dbly: The connection marker edit was not applied.",
+      "DBly: The connection marker edit was not applied.",
     );
     return;
   }
@@ -108,7 +132,7 @@ async function selectConnectionForActiveEditor(): Promise<void> {
   if (previousName !== name) {
     await postgresSessions?.closeDocument(document.uri.toString());
   }
-  await vscode.window.showInformationMessage(`dbly: Selected "${name}".`);
+  await vscode.window.showInformationMessage(`DBly: Selected "${name}".`);
 }
 
 async function setPostgresPassword(
@@ -123,7 +147,7 @@ async function setPostgresPassword(
     .sort((left, right) => left.localeCompare(right));
   if (names.length === 0) {
     await vscode.window.showWarningMessage(
-      "dbly: No PostgreSQL connections are configured.",
+      "DBly: No PostgreSQL connections are configured.",
     );
     return;
   }
@@ -145,7 +169,7 @@ async function setPostgresPassword(
   }
   if (password.length === 0) {
     await vscode.window.showWarningMessage(
-      "dbly: Password was not changed because it was empty.",
+      "DBly: Password was not changed because it was empty.",
     );
     return;
   }
@@ -153,7 +177,7 @@ async function setPostgresPassword(
   await context.secrets.store(postgresPasswordKey(name), password);
   const closed = (await postgresSessions?.closeByConnection(name)) ?? 0;
   await vscode.window.showInformationMessage(
-    `dbly: Password stored. Closed ${closed} session${closed === 1 ? "" : "s"}; affected documents will reconnect on their next run.`,
+    `DBly: Password stored. Closed ${closed} session${closed === 1 ? "" : "s"}; affected documents will reconnect on their next run.`,
   );
 }
 
@@ -168,18 +192,18 @@ async function reconnectActiveDocument(): Promise<void> {
   if (outcome?.hadSession) {
     if (outcome.terminateWarning !== undefined) {
       await vscode.window.showWarningMessage(
-        `dbly: Reset the local session, but could not confirm server backend termination (${outcome.terminateWarning}). The backend may still be executing, holding locks, or able to commit.`,
+        `DBly: Reset the local session, but could not confirm server backend termination (${outcome.terminateWarning}). The backend may still be executing, holding locks, or able to commit.`,
       );
       return;
     }
     if (outcome.queryMayHaveCompleted) {
       await vscode.window.showWarningMessage(
-        "dbly: PostgreSQL session reset, but the in-flight statement may have completed before backend termination. Check its effects before retrying; any transaction still open at termination was rolled back.",
+        "DBly: PostgreSQL session reset, but the in-flight statement may have completed before backend termination. Check its effects before retrying; any transaction still open at termination was rolled back.",
       );
       return;
     }
     await vscode.window.showInformationMessage(
-      "dbly: PostgreSQL session closed; any open transaction was rolled back. The next run will reconnect.",
+      "DBly: PostgreSQL session closed; any open transaction was rolled back. The next run will reconnect.",
     );
     return;
   }
@@ -189,12 +213,12 @@ async function reconnectActiveDocument(): Promise<void> {
   );
   if (connection.type === "bigquery") {
     await vscode.window.showInformationMessage(
-      "dbly: BigQuery has no persistent session.",
+      "DBly: BigQuery has no persistent session.",
     );
     return;
   }
   await vscode.window.showInformationMessage(
-    `dbly: No PostgreSQL session exists for "${connectionName}" in this document.`,
+    `DBly: No PostgreSQL session exists for "${connectionName}" in this document.`,
   );
   return;
 }
@@ -222,7 +246,7 @@ async function runCurrentStatement(
     : selectionText || undefined;
   if (sql === undefined) {
     await vscode.window.showWarningMessage(
-      "dbly: There is no SQL statement at the cursor or in the selection.",
+      "DBly: There is no SQL statement at the cursor or in the selection.",
     );
     return;
   }
@@ -287,14 +311,14 @@ async function resolveConnection(
   const connectionName = parseConnectionName(document.getText());
   if (connectionName === undefined) {
     throw new Error(
-      "dbly: No connection marker on line 1. Run dbly: Select Connection.",
+      "DBly: No connection marker on line 1. Run DBly: Select Connection.",
     );
   }
 
   const config = await loadConfig();
   if (!Object.hasOwn(config.connections, connectionName)) {
     throw new Error(
-      `dbly: Connection "${connectionName}" is not configured. Run dbly: Select Connection.`,
+      `DBly: Connection "${connectionName}" is not configured. Run DBly: Select Connection.`,
     );
   }
   const connection = config.connections[connectionName];
@@ -305,19 +329,53 @@ function activeSqlEditor(): vscode.TextEditor | undefined {
   const editor = vscode.window.activeTextEditor;
   if (editor === undefined || editor.document.languageId !== "sql") {
     void vscode.window.showErrorMessage(
-      "dbly: Open an active SQL editor to use this command.",
+      "DBly: Open an active SQL editor to use this command.",
     );
     return undefined;
   }
   return editor;
 }
 
-function protectCommand(
-  command: () => Promise<void>,
-): () => Promise<void> {
-  return async () => {
+function createExplorerDataLoader(
+  context: vscode.ExtensionContext,
+): ExplorerDataLoader {
+  return {
+    loadConnections: async () => (await loadConfig()).connections,
+    listSchemas: async (connectionName, connection) => {
+      if (connection.type === "bigquery") {
+        return new BigQueryExecutor(connection).listSchemas();
+      }
+      const password = await context.secrets.get(
+        postgresPasswordKey(connectionName),
+      );
+      try {
+        return await listPostgresSchemas(connection, password);
+      } catch (error) {
+        throw new Error(postgresQueryErrorMessage(error));
+      }
+    },
+    listTables: async (connectionName, connection, schema) => {
+      if (connection.type === "bigquery") {
+        return new BigQueryExecutor(connection).listTables(schema);
+      }
+      const password = await context.secrets.get(
+        postgresPasswordKey(connectionName),
+      );
+      try {
+        return await listPostgresTables(connection, password, schema);
+      } catch (error) {
+        throw new Error(postgresQueryErrorMessage(error));
+      }
+    },
+  };
+}
+
+function protectCommand<Args extends unknown[]>(
+  command: (...args: Args) => Promise<void>,
+): (...args: Args) => Promise<void> {
+  return async (...args: Args) => {
     try {
-      await command();
+      await command(...args);
     } catch (error) {
       await vscode.window.showErrorMessage(errorMessage(error));
     }
@@ -340,7 +398,7 @@ function postgresQueryErrorMessage(error: unknown): string {
       message,
     )
   ) {
-    return `${message} Run "dbly: Set Connection Password" to store the PostgreSQL password.`;
+    return `${message} Run "DBly: Set Connection Password" to store the PostgreSQL password.`;
   }
   return message;
 }
@@ -358,7 +416,7 @@ function errorMessage(error: unknown): string {
     return error;
   }
   if (error !== null && typeof error === "object" && "code" in error) {
-    return `dbly: connection failed (${String(error.code)}).`;
+    return `DBly: connection failed (${String(error.code)}).`;
   }
-  return "dbly: An unknown error occurred.";
+  return "DBly: An unknown error occurred.";
 }

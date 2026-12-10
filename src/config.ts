@@ -66,7 +66,7 @@ export async function loadConfig(): Promise<DblyConfig> {
     return { connections };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Unable to load dbly config at ${CONFIG_PATH}: ${message}`);
+    throw new Error(`Unable to load DBly config at ${CONFIG_PATH}: ${message}`);
   }
 }
 

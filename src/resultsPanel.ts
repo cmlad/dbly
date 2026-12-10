@@ -1,7 +1,11 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import type { DriverResult } from "./database";
-import { openResultAsCsv, saveResultAsCsv } from "./resultsExport";
+import {
+  openResultAsCsv,
+  openResultAsMarkdown,
+  saveResultAsCsv,
+} from "./resultsExport";
 
 export interface RunSuccess extends DriverResult {
   status: "success";
@@ -99,7 +103,7 @@ export class ResultsPanel implements vscode.Disposable {
 
     const panel = vscode.window.createWebviewPanel(
       "dblyResults",
-      "dbly Results",
+      "DBly Results",
       { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
       { enableScripts: true, localResourceRoots: [] },
     );
@@ -176,10 +180,17 @@ export class ResultsPanel implements vscode.Disposable {
         message.type === "openCsv"
       ) {
         await openResultAsCsv(this.exportResult);
+      } else if (
+        message !== null &&
+        typeof message === "object" &&
+        "type" in message &&
+        message.type === "openMarkdown"
+      ) {
+        await openResultAsMarkdown(this.exportResult);
       }
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      await vscode.window.showErrorMessage(`dbly export failed: ${detail}`);
+      await vscode.window.showErrorMessage(`DBly export failed: ${detail}`);
     }
   }
 
@@ -209,7 +220,7 @@ export class ResultsPanel implements vscode.Disposable {
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="${csp}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>dbly Results</title>
+  <title>DBly Results</title>
   <style nonce="${nonce}">
     html, body { height: 100%; }
     body { color: var(--vscode-foreground); background: var(--vscode-editor-background); font-family: var(--vscode-font-family); margin: 0; padding: 8px 12px 0; box-sizing: border-box; display: flex; flex-direction: column; }
@@ -243,7 +254,8 @@ export class ResultsPanel implements vscode.Disposable {
     <span id="summary"></span>
     <span id="actions">
       <button id="export" type="button">Export CSV</button>
-      <button id="open" type="button">Open in Editor</button>
+      <button id="open-csv" type="button">CSV in Editor</button>
+      <button id="open-markdown" type="button">Markdown in Editor</button>
     </span>
   </header>
   <div id="error-box">
@@ -265,7 +277,8 @@ export class ResultsPanel implements vscode.Disposable {
     const tableWrap = table.parentElement;
 
     document.getElementById('export').addEventListener('click', () => vscode.postMessage({ type: 'exportCsv' }));
-    document.getElementById('open').addEventListener('click', () => vscode.postMessage({ type: 'openCsv' }));
+    document.getElementById('open-csv').addEventListener('click', () => vscode.postMessage({ type: 'openCsv' }));
+    document.getElementById('open-markdown').addEventListener('click', () => vscode.postMessage({ type: 'openMarkdown' }));
     copyError.addEventListener('click', () => {
       vscode.postMessage({ type: 'copy', text: error.textContent + '\\n\\n' + errorDetail.textContent });
       copyError.textContent = 'Copied';

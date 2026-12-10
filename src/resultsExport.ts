@@ -2,6 +2,7 @@ import { TextEncoder } from "node:util";
 import * as vscode from "vscode";
 import { toCsv } from "./csv";
 import type { DriverResult } from "./database";
+import { toMarkdown } from "./markdown";
 
 export async function saveResultAsCsv(result: DriverResult): Promise<void> {
   const destination = await vscode.window.showSaveDialog({
@@ -21,6 +22,16 @@ export async function saveResultAsCsv(result: DriverResult): Promise<void> {
 export async function openResultAsCsv(result: DriverResult): Promise<void> {
   const document = await vscode.workspace.openTextDocument({
     content: toCsv(result.columns, result.rows),
+  });
+  await vscode.window.showTextDocument(document);
+}
+
+export async function openResultAsMarkdown(
+  result: DriverResult,
+): Promise<void> {
+  const document = await vscode.workspace.openTextDocument({
+    content: toMarkdown(result.columns, result.rows),
+    language: "markdown",
   });
   await vscode.window.showTextDocument(document);
 }
