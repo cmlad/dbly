@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import type { DriverResult } from "./database";
 import {
+  copyResultAsCsv,
+  copyResultAsMarkdown,
   openResultAsCsv,
   openResultAsMarkdown,
   saveResultAsCsv,
@@ -10,12 +12,14 @@ import {
 export interface RunSuccess extends DriverResult {
   status: "success";
   connectionName: string;
+  sql: string;
   durationMs: number;
 }
 
 export interface RunFailure {
   status: "error";
   connectionName: string;
+  sql: string;
   durationMs: number;
   message: string;
   /** Full error dump (type, driver fields, nested errors, stack) for display and copy. */
@@ -25,6 +29,7 @@ export interface RunFailure {
 interface RunRunning {
   status: "running";
   connectionName: string;
+  sql: string;
 }
 
 type PanelState = RunRunning | RunSuccess | RunFailure;
@@ -32,6 +37,7 @@ type PanelState = RunRunning | RunSuccess | RunFailure;
 export class ResultsPanel implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
   private panelDisposables: vscode.Disposable[] = [];
+  private creatingPanel: Promise<void> | undefined;
   private nextRunId = 0;
   private currentRunId = 0;
   private currentState: PanelState | undefined;
@@ -51,12 +57,19 @@ export class ResultsPanel implements vscode.Disposable {
     }
   }
 
-  public showRunning(runId: number, connectionName: string): void {
+  public async showRunning(
+    runId: number,
+    connectionName: string,
+    sql: string,
+  ): Promise<void> {
     if (!this.isCurrentRun(runId)) {
       return;
     }
-    this.ensurePanel();
-    this.currentState = { status: "running", connectionName };
+    await this.ensurePanel();
+    if (!this.isCurrentRun(runId) || this.panel === undefined) {
+      return;
+    }
+    this.currentState = { status: "running", connectionName, sql };
     this.postCurrentState();
   }
 
@@ -91,27 +104,51 @@ export class ResultsPanel implements vscode.Disposable {
     this.clearPanel();
   }
 
-  private ensurePanel(): void {
+  private async ensurePanel(): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    if (this.creatingPanel !== undefined) {
+      await this.creatingPanel;
+    }
     if (this.disposed) {
       return;
     }
     if (this.panel !== undefined) {
-      // Keep the panel wherever the user moved it (e.g. a bottom editor group).
+      // Keep the panel wherever the user moved it.
       this.panel.reveal(undefined, true);
       return;
     }
 
+    const create = this.createPanelBelow();
+    this.creatingPanel = create;
+    try {
+      await create;
+    } finally {
+      if (this.creatingPanel === create) {
+        this.creatingPanel = undefined;
+      }
+    }
+  }
+
+  private async createPanelBelow(): Promise<void> {
+    const sourceEditor = vscode.window.activeTextEditor;
+    const sourceColumn = sourceEditor?.viewColumn;
+    const sourceSelection = sourceEditor?.selection;
+
     const panel = vscode.window.createWebviewPanel(
       "dblyResults",
       "DBly Results",
-      { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+      { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
       { enableScripts: true, localResourceRoots: [] },
     );
+
+    let panelDisposed = false;
     this.panel = panel;
     this.webviewReady = false;
-    panel.webview.html = this.getHtml(panel.webview);
     this.panelDisposables = [
       panel.onDidDispose(() => {
+        panelDisposed = true;
         if (this.panel === panel) {
           this.clearPanel();
         }
@@ -120,6 +157,42 @@ export class ResultsPanel implements vscode.Disposable {
         void this.handleMessage(message);
       }),
     ];
+
+    const becameActive = await waitUntilPanelActive(panel);
+    if (this.disposed || panelDisposed || this.panel !== panel) {
+      panel.dispose();
+      return;
+    }
+
+    if (becameActive) {
+      try {
+        // Moves into an existing group below (even if empty), or creates one below.
+        await vscode.commands.executeCommand(
+          "workbench.action.moveEditorToBelowGroup",
+        );
+      } catch {
+        // Keep the panel where VS Code opened it if moving fails.
+      }
+    }
+
+    if (this.disposed || panelDisposed || this.panel !== panel) {
+      panel.dispose();
+      return;
+    }
+
+    panel.webview.html = this.getHtml(panel.webview);
+
+    if (sourceEditor !== undefined && !sourceEditor.document.isClosed) {
+      try {
+        await vscode.window.showTextDocument(sourceEditor.document, {
+          ...(sourceColumn === undefined ? {} : { viewColumn: sourceColumn }),
+          ...(sourceSelection === undefined ? {} : { selection: sourceSelection }),
+          preserveFocus: false,
+        });
+      } catch {
+        // Restoring focus is best effort.
+      }
+    }
   }
 
   private isCurrentRun(runId: number): boolean {
@@ -187,6 +260,20 @@ export class ResultsPanel implements vscode.Disposable {
         message.type === "openMarkdown"
       ) {
         await openResultAsMarkdown(this.exportResult);
+      } else if (
+        message !== null &&
+        typeof message === "object" &&
+        "type" in message &&
+        message.type === "copyCsv"
+      ) {
+        await copyResultAsCsv(this.exportResult);
+      } else if (
+        message !== null &&
+        typeof message === "object" &&
+        "type" in message &&
+        message.type === "copyMarkdown"
+      ) {
+        await copyResultAsMarkdown(this.exportResult);
       }
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
@@ -225,8 +312,16 @@ export class ResultsPanel implements vscode.Disposable {
     html, body { height: 100%; }
     body { color: var(--vscode-foreground); background: var(--vscode-editor-background); font-family: var(--vscode-font-family); margin: 0; padding: 8px 12px 0; box-sizing: border-box; display: flex; flex-direction: column; }
     header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; flex: none; }
+    #meta { white-space: pre-wrap; }
     #connection { font-weight: 600; }
-    #summary, #error { white-space: pre-wrap; }
+    #status, #status-sep, #summary-sep { display: none; }
+    #status { font-weight: 600; }
+    #status.status-success { display: inline; color: var(--vscode-testing-iconPassed, #2ea043); }
+    #status.status-failure { display: inline; color: var(--vscode-testing-iconFailed, var(--vscode-errorForeground, #f14c4c)); }
+    #error { white-space: pre-wrap; }
+    #toggle-query { display: none; }
+    #query-box { display: none; flex: none; margin-bottom: 8px; }
+    #query-text { display: block; width: 100%; box-sizing: border-box; max-height: 40vh; resize: vertical; padding: 6px 8px; font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); }
     #error { color: var(--vscode-errorForeground); font-weight: 600; }
     #error-box { display: none; flex: 1; min-height: 0; overflow: auto; padding-bottom: 8px; }
     #error-box button { margin: 8px 0; }
@@ -234,13 +329,14 @@ export class ResultsPanel implements vscode.Disposable {
     #actions { display: none; gap: 8px; }
     button { color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 0; padding: 5px 10px; cursor: pointer; }
     button:hover { background: var(--vscode-button-hoverBackground); }
+    button[aria-expanded="true"] { outline: 1px solid var(--vscode-focusBorder); }
     .table-wrap { overflow: auto; flex: 1; min-height: 0; }
-    table { border-collapse: collapse; min-width: 100%; }
+    table { border-collapse: collapse; }
     th, td { border: 1px solid var(--vscode-panel-border); padding: 4px 8px; text-align: left; white-space: nowrap; vertical-align: top; position: relative; }
-    .value { display: block; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .value { display: block; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .copy { display: none; position: absolute; top: 1px; right: 1px; padding: 1px 6px; font-size: 11px; }
     td:hover .copy { display: block; }
-    th { position: sticky; top: 0; background: var(--vscode-editor-background); }
+    th { position: sticky; top: 0; z-index: 2; background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-sideBar-background, var(--vscode-editor-background))); box-shadow: inset 0 -1px 0 var(--vscode-panel-border); }
     .rownum { color: var(--vscode-descriptionForeground); text-align: right; user-select: none; }
     .resizer { position: absolute; top: 0; right: -3px; bottom: 0; width: 6px; cursor: col-resize; z-index: 1; }
     .resizer:hover, body.resizing .resizer { background: var(--vscode-focusBorder); }
@@ -250,14 +346,19 @@ export class ResultsPanel implements vscode.Disposable {
 </head>
 <body>
   <header>
-    <span id="connection"></span>
-    <span id="summary"></span>
+    <span id="meta"><span id="connection"></span><span id="status-sep"> · </span><span id="status"></span><span id="summary-sep"> · </span><span id="summary"></span></span>
+    <button id="toggle-query" type="button" aria-expanded="false">Show Query</button>
     <span id="actions">
-      <button id="export" type="button">Export CSV</button>
-      <button id="open-csv" type="button">CSV in Editor</button>
-      <button id="open-markdown" type="button">Markdown in Editor</button>
+      <button id="copy-csv" type="button">Copy CSV</button>
+      <button id="copy-markdown" type="button">Copy Markdown</button>
+      <button id="export" type="button">CSV to File</button>
+      <button id="open-csv" type="button">CSV to Editor</button>
+      <button id="open-markdown" type="button">Markdown to Editor</button>
     </span>
   </header>
+  <div id="query-box">
+    <textarea id="query-text" readonly spellcheck="false"></textarea>
+  </div>
   <div id="error-box">
     <div id="error"></div>
     <button id="copy-error" type="button">Copy error</button>
@@ -267,7 +368,13 @@ export class ResultsPanel implements vscode.Disposable {
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     const connection = document.getElementById('connection');
+    const statusSep = document.getElementById('status-sep');
+    const status = document.getElementById('status');
+    const summarySep = document.getElementById('summary-sep');
     const summary = document.getElementById('summary');
+    const toggleQuery = document.getElementById('toggle-query');
+    const queryBox = document.getElementById('query-box');
+    const queryText = document.getElementById('query-text');
     const actions = document.getElementById('actions');
     const error = document.getElementById('error');
     const errorBox = document.getElementById('error-box');
@@ -276,6 +383,27 @@ export class ResultsPanel implements vscode.Disposable {
     const table = document.getElementById('table');
     const tableWrap = table.parentElement;
 
+    toggleQuery.addEventListener('click', () => {
+      const expanded = queryBox.style.display === 'block';
+      queryBox.style.display = expanded ? 'none' : 'block';
+      toggleQuery.setAttribute('aria-expanded', String(!expanded));
+    });
+    const copyCsv = document.getElementById('copy-csv');
+    const copyMarkdown = document.getElementById('copy-markdown');
+    let copyCsvTimer = null;
+    let copyMarkdownTimer = null;
+    copyCsv.addEventListener('click', () => {
+      vscode.postMessage({ type: 'copyCsv' });
+      copyCsv.textContent = 'Copied CSV';
+      clearTimeout(copyCsvTimer);
+      copyCsvTimer = setTimeout(() => { copyCsv.textContent = 'Copy CSV'; }, 1500);
+    });
+    copyMarkdown.addEventListener('click', () => {
+      vscode.postMessage({ type: 'copyMarkdown' });
+      copyMarkdown.textContent = 'Copied Markdown';
+      clearTimeout(copyMarkdownTimer);
+      copyMarkdownTimer = setTimeout(() => { copyMarkdown.textContent = 'Copy Markdown'; }, 1500);
+    });
     document.getElementById('export').addEventListener('click', () => vscode.postMessage({ type: 'exportCsv' }));
     document.getElementById('open-csv').addEventListener('click', () => vscode.postMessage({ type: 'openCsv' }));
     document.getElementById('open-markdown').addEventListener('click', () => vscode.postMessage({ type: 'openMarkdown' }));
@@ -344,30 +472,54 @@ export class ResultsPanel implements vscode.Disposable {
     window.addEventListener('message', (event) => {
       const state = event.data;
       connection.textContent = state.connectionName;
+      statusSep.style.display = 'none';
+      status.textContent = '';
+      status.className = '';
+      summarySep.style.display = 'none';
       summary.textContent = '';
+      const sql = (state.sql || '').trimEnd();
+      queryText.value = sql;
+      queryText.rows = Math.min(12, Math.max(1, sql ? sql.split(/\\r?\\n/).length : 1));
+      toggleQuery.style.display = sql ? 'inline-block' : 'none';
       error.textContent = '';
       errorDetail.textContent = '';
       errorBox.style.display = 'none';
-      tableWrap.style.display = 'block';
+      tableWrap.style.display = 'none';
       actions.style.display = 'none';
+      clearTimeout(copyCsvTimer);
+      clearTimeout(copyMarkdownTimer);
+      copyCsv.textContent = 'Copy CSV';
+      copyMarkdown.textContent = 'Copy Markdown';
       table.replaceChildren();
 
       if (state.status === 'running') {
+        summarySep.style.display = 'inline';
         summary.textContent = 'Running…';
         return;
       }
       if (state.status === 'error') {
+        statusSep.style.display = 'inline';
+        status.textContent = 'Failure';
+        status.className = 'status-failure';
+        summarySep.style.display = 'inline';
         summary.textContent = Math.round(state.durationMs) + ' ms';
         error.textContent = state.message;
         errorDetail.textContent = state.detail;
         errorBox.style.display = 'block';
-        tableWrap.style.display = 'none';
         copyError.textContent = 'Copy error';
         return;
       }
+      statusSep.style.display = 'inline';
+      status.textContent = 'Success';
+      status.className = 'status-success';
+      summarySep.style.display = 'inline';
       summary.textContent = state.rowCount + ' rows · ' + Math.round(state.durationMs) + ' ms';
 
       actions.style.display = 'flex';
+      if (state.rows.length === 0) {
+        return;
+      }
+      tableWrap.style.display = 'block';
       const headRow = document.createElement('tr');
       const numberHeader = document.createElement('th');
       numberHeader.className = 'rownum';
@@ -421,4 +573,33 @@ export class ResultsPanel implements vscode.Disposable {
 </body>
 </html>`;
   }
+}
+
+function waitUntilPanelActive(
+  panel: vscode.WebviewPanel,
+  timeoutMs = 1_000,
+): Promise<boolean> {
+  if (panel.active) {
+    return Promise.resolve(true);
+  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (active: boolean) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      viewStateListener.dispose();
+      disposeListener.dispose();
+      resolve(active);
+    };
+    const timer = setTimeout(() => finish(panel.active), timeoutMs);
+    const viewStateListener = panel.onDidChangeViewState((event) => {
+      if (event.webviewPanel.active) {
+        finish(true);
+      }
+    });
+    const disposeListener = panel.onDidDispose(() => finish(false));
+  });
 }

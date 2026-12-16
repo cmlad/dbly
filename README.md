@@ -68,10 +68,11 @@ Open the **DBly** Activity Bar tab to browse connections, schemas/datasets, and 
 
 ### Results panel
 
-- One results panel is reused for the latest run. It opens beside the editor without taking focus; if you move it (for example to a group below the editor), it stays there.
-- Cells are single-line and truncated at 120px. Hover a cell to see the full value and a **Copy** button.
+- One results panel is reused for the latest run. It opens in the editor group below (adding a tab if a group already exists there, even when empty, or creating one below) without taking focus; if you move it elsewhere, it stays there.
+- The header shows the connection name, green **Success** / red **Failure** status, row count and duration, and a **Show Query** button that toggles a textbox showing the executed SQL.
+- Cells are single-line and truncated at 300px. Hover a cell to see the full value and a **Copy** button.
 - Drag a header's right edge to resize a column; double-click the edge to fit the column to its content.
-- **Export CSV** saves the full result to a file; **CSV in Editor** opens it as an unsaved CSV document; **Markdown in Editor** opens it as an unsaved Markdown table.
+- **Copy CSV** and **Copy Markdown** copy the full result to the clipboard; **CSV to File** saves it to a file; **CSV to Editor** opens it as an unsaved CSV document; **Markdown to Editor** opens it as an unsaved Markdown table.
 - All rows are loaded; there is no row limit or paging, so very large results use a lot of memory.
 - Errors show the message plus full details (error type, driver fields such as PostgreSQL code/detail/hint, nested errors, stack). **Copy error** copies all of it; passwords, tokens, and HTTP auth headers are left out.
 

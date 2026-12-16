@@ -270,10 +270,11 @@ async function runCurrentStatement(
     }
   }
   panel.beginRun(runId);
-  const started = performance.now();
-  panel.showRunning(runId, connectionName);
+  let started = performance.now();
 
   try {
+    await panel.showRunning(runId, connectionName, sql);
+    started = performance.now();
     const result =
       connection.type === "postgres"
         ? await reservation.execute(
@@ -286,6 +287,7 @@ async function runCurrentStatement(
     panel.showResult(runId, {
       status: "success",
       connectionName,
+      sql,
       durationMs: performance.now() - started,
       ...result,
     });
@@ -293,6 +295,7 @@ async function runCurrentStatement(
     panel.showFailure(runId, {
       status: "error",
       connectionName,
+      sql,
       durationMs: performance.now() - started,
       message:
         connection.type === "postgres"

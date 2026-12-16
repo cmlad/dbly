@@ -35,3 +35,13 @@ export async function openResultAsMarkdown(
   });
   await vscode.window.showTextDocument(document);
 }
+
+export async function copyResultAsCsv(result: DriverResult): Promise<void> {
+  await vscode.env.clipboard.writeText(toCsv(result.columns, result.rows));
+}
+
+export async function copyResultAsMarkdown(
+  result: DriverResult,
+): Promise<void> {
+  await vscode.env.clipboard.writeText(toMarkdown(result.columns, result.rows));
+}
